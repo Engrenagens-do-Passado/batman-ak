@@ -12,7 +12,7 @@
 
 namespace {
     using helen::knight::HudPattern;
-    /** @brief The verified game layout is exactly 1280 pixels wide. */
+    /** @brief The HKH1 catalog uses 1280 reference columns at both native resolutions. */
     using Strip = std::array<std::uint16_t,1280>;
 
     /** @brief Reject indices generated against any other local catalog, including edited wording. */
@@ -84,6 +84,32 @@ namespace {
         const auto& phase = pattern.Columns[half % 2];
         const size_t start = half / 2;
         return Compare(strip, phase, start);
+    }
+
+    /** @brief Average a 1.5 by 1.5 pixel footprint in integer thirds, without mixing color channels. */
+    std::uint32_t AreaColor(std::uint32_t corner, std::uint32_t horizontal, std::uint32_t vertical, std::uint32_t center) {
+        std::uint32_t result = 0;
+        for (int shift : {0, 8, 16}) {
+            const unsigned sum = 4 * ((corner >> shift) & 255) + 2 * ((horizontal >> shift) & 255)
+                               + 2 * ((vertical >> shift) & 255) + ((center >> shift) & 255);
+            result |= ((sum + 4) / 9) << shift;
+        }
+        return result;
+    }
+
+    /** @brief Convert each 3 by 3 block into 2 by 2 catalog pixels, keeping the original glyph alignment. */
+    void ReduceRow(std::span<const std::uint32_t> source, std::span<std::uint32_t> destination) {
+        for (int y = 0; y < 16; ++y) {
+            const int outerY = 3 * (y / 2) + 2 * (y % 2);
+            const int midY = 3 * (y / 2) + 1;
+            for (int x = 0; x < 1280; ++x) {
+                const int outerX = 3 * (x / 2) + 2 * (x % 2);
+                const int midX = 3 * (x / 2) + 1;
+                destination[y * 1280 + x] = AreaColor(
+                    source[outerY * 1920 + outerX], source[outerY * 1920 + midX],
+                    source[midY * 1920 + outerX], source[midY * 1920 + midX]);
+            }
+        }
     }
 
     /** @brief Extract the near-white strokes for one native subtitle row, ignoring the interline gap. */
@@ -167,11 +193,19 @@ helen::knight::HudMatcher::HudMatcher(const std::filesystem::path& database,
 const helen::CaptionCue* helen::knight::HudMatcher::Observe(std::span<const std::uint32_t> pixels) {
     constexpr size_t row = 1280 * 16;
     constexpr size_t separation = 1280 * 21;
-    if (pixels.size() != row + separation) { throw std::invalid_argument("Wrong HUD strip extent"); }
+    std::array<std::uint32_t, 2 * row> reduced;
+    if (pixels.size() == CaptureSize(1920, 1080)) {
+        // Scaleform places the two rows at y=936 and y=967. Scaling the gap would shift the lower glyphs.
+        ReduceRow(pixels.first(1920 * 24), std::span(reduced).first(row));
+        ReduceRow(pixels.last(1920 * 24), std::span(reduced).last(row));
+        pixels = reduced;
+    } else if (pixels.size() != row + separation) {
+        throw std::invalid_argument("Wrong HUD strip extent");
+    }
     const Strip strip = Strokes(pixels.first(row), 154);
     // Short continuations are sensitive to bright backgrounds between glyphs.
     // Separate the white letter cores from highlights without relaxing the match threshold.
-    const Strip bottom = Strokes(pixels.subspan(separation, row), 190);
+    const Strip bottom = Strokes(pixels.last(row), 190);
     // The continuation starts after a margin and ends near the reflected edge.
     std::array<bool, 771> widths{};
     for (int left = 380; left <= 630; ++left) {
