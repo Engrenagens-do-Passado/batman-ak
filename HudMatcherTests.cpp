@@ -67,6 +67,9 @@ namespace {
                 cue->Speaker->Rgb != color || matcher.Observe(pixels) != cue) {
                 throw std::runtime_error("Incorrect HUD cue at " + std::to_string(frame));
             }
+            // 871 has two English exports despite an agreed translation. The others are unique.
+            const std::wstring identity = event == 871 ? L"ambiguous" : L"dialogue:CityX_10_Ch1a.upk#" + std::to_wstring(event);
+            if (cue->CatalogKey() != identity) { throw std::runtime_error("Incorrect catalog attribution"); }
             if (event == 879 || event == 203) {
                 // A centered but unrelated second row must not complete a partially visible sentence.
                 std::copy_n(pixels.begin(), rowPixels, pixels.end() - rowPixels);

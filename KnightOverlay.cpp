@@ -209,7 +209,8 @@ void helen::knight::Follow(HWND window, Source& source, const ArkhamCaptionStyle
                 if (dialogue) {
                     std::cout << "Knight HUD cue " << line->Text.size() << " rgb "
                               << std::hex << line->Speaker->Rgb << std::dec
-                              << " at " << GetTickCount64() << std::endl;
+                              << " at " << GetTickCount64() << " catalog="
+                              << std::filesystem::path(line->CatalogKey()).string() << std::endl;
                 } else if (clock) {
                     std::cout << "Knight movie cue " << line->Start.count() << " " << line->End.count()
                               << " at " << GetTickCount64() << std::endl;

@@ -7,6 +7,7 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -159,6 +160,21 @@ namespace {
         return best;
     }
 
+    /** @brief HKH1 stores a representative export. Only a unique English body identifies a single candidate. */
+    void CheckIdentities(helen::CaptionCatalog::Tracks& target, const helen::CaptionCatalog::Tracks& english) {
+        std::unordered_map<std::wstring_view, size_t> occurrences;
+        for (const auto& entry : english) {
+            if (entry.second.size() != 1) { throw std::runtime_error("Expected single Knight HUD phrase"); }
+            ++occurrences[entry.second.front().Text];
+        }
+        for (auto& entry : target) {
+            const auto source = english.find(entry.first);
+            if (source == english.end() || occurrences.at(source->second.front().Text) != 1) {
+                for (auto& cue : entry.second) { cue.CatalogEvent.reset(); }
+            }
+        }
+    }
+
     /** @brief Assign a repeatable presentation color only after the HUD itself identifies the speaker. */
     std::uint32_t Accent(const std::wstring& name) {
         constexpr std::array<std::uint32_t,7> colors{0x7de3ff,0xffb4dd,0xffdb81,0xa6f0b1,0xcab9ff,0xffb186,0x9bcaff};
@@ -179,6 +195,11 @@ helen::knight::HudMatcher::HudMatcher(const std::filesystem::path& database,
     const int names = Count(input, 512);
     const int events = Count(input, 80000);
     Tracks = CaptionCatalog::ReadTriggered(database, "batman-arkham-knight", "steam-13250859", locale);
+    if (std::string_view(locale) == "en") {
+        CheckIdentities(Tracks, Tracks);
+    } else {
+        CheckIdentities(Tracks, CaptionCatalog::ReadTriggered(database, "batman-arkham-knight", "steam-13250859", "en"));
+    }
     for (int i = 0; i < names; ++i) { Labels.push_back(Pattern(input, 320)); }
     for (int i = 0; i < events; ++i) {
         HudPattern pattern = Pattern(input, 770);
