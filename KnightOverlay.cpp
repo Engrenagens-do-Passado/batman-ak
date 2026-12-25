@@ -31,7 +31,7 @@ namespace {
     /** @brief Read the movie grid and, only on request, the native 720p HUD strip from the bound client. */
     helen::knight::MovieClock::Grid Picture(HWND game, LONG width, LONG height,
                                             std::span<std::uint32_t> hud) {
-        const LONG rows = hud.empty() ? height * 11 / 18 : 640;
+        const LONG rows = hud.empty() ? height * 11 / 18 : 661;
         const auto release = [game](HDC dc) { ReleaseDC(game, dc); };
         std::unique_ptr<std::remove_pointer_t<HDC>, decltype(release)> source(GetDC(game), release);
         Require(source != nullptr, "GetDC game");
@@ -150,7 +150,7 @@ void helen::knight::Follow(HWND window, Source& source, const ArkhamCaptionStyle
                 lastDialogue = nullptr;
                 if (gameplay) {
                     gameplay->Reset();
-                    hud.resize(width == 1280 && height == 720 ? 1280 * 16 : 0);
+                    hud.resize(width == 1280 && height == 720 ? 1280 * 37 : 0);
                     if (hud.empty()) { std::cerr << "Knight gameplay requires a 1280x720 client" << std::endl; }
                 }
                 if (clock) {

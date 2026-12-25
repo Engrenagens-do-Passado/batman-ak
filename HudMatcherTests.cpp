@@ -1,4 +1,5 @@
 #include "HudMatcher.h"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -10,6 +11,7 @@ namespace {
         if (frame >= 52 && frame <= 55) { return 868; }
         if (frame >= 56 && frame <= 57) { return 871; }
         if ((frame >= 58 && frame <= 63) || frame == 90) { return 876; }
+        if (frame >= 64 && frame <= 70) { return 879; }
         if (frame >= 71 && frame <= 73) { return 884; }
         if (frame >= 76 && frame <= 79) { return 887; }
         return 0;
@@ -21,7 +23,7 @@ namespace {
         const auto tracks = helen::CaptionCatalog::ReadTriggered(database, "batman-arkham-knight", "steam-13250859", locale);
         std::ifstream input(capture, std::ios::binary);
         input.exceptions(std::ios::badbit | std::ios::failbit);
-        std::vector<std::uint32_t> pixels(1280 * 16);
+        std::vector<std::uint32_t> pixels(1280 * 37);
         std::vector<unsigned char> rgb(pixels.size() * 3);
         for (int frame = 0; frame < 91; ++frame) {
             input.read(reinterpret_cast<char*>(rgb.data()), rgb.size());
@@ -37,10 +39,22 @@ namespace {
                 continue;
             }
             const auto& expected = tracks.at(L"dialogue:CityX_10_Ch1a.upk#" + std::to_wstring(event)).front();
+            const bool officer = event == 871 || event == 879;
             if (!cue || cue->Text != expected.Text || !cue->Speaker ||
-                cue->Speaker->Name != (event == 871 ? L"Officer Owens" : L"Waitress") ||
-                cue->Speaker->Rgb != (event == 871 ? 0x9bcaffu : 0xffb4ddu) || matcher.Observe(pixels) != cue) {
+                cue->Speaker->Name != (officer ? L"Officer Owens" : L"Waitress") ||
+                cue->Speaker->Rgb != (officer ? 0x9bcaffu : 0xffb4ddu) || matcher.Observe(pixels) != cue) {
                 throw std::runtime_error("Incorrect HUD cue at " + std::to_string(frame));
+            }
+            if (event == 879) {
+                // A centered but unrelated second row must not complete a partially visible sentence.
+                std::copy_n(pixels.begin(), 1280 * 16, pixels.begin() + 1280 * 21);
+                if (matcher.Observe(pixels) || matcher.Observe(pixels)) {
+                    throw std::runtime_error("Incorrect continuation accepted");
+                }
+                std::fill(pixels.begin() + 1280 * 21, pixels.end(), 0);
+                if (matcher.Observe(pixels) || matcher.Observe(pixels)) {
+                    throw std::runtime_error("Incomplete two-line cue accepted");
+                }
             }
             std::fill(pixels.begin(), pixels.end(), 0);
             if (matcher.Observe(pixels)) { throw std::runtime_error("Cue survived blank frame"); }
@@ -58,7 +72,7 @@ namespace {
 /** @brief Replay a local unscaled RGB24 capture against the corresponding Knight catalog and index. */
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 4) { throw std::invalid_argument("HudMatcherTests <catalog.db> <index.hkh> <strip.rgb>"); }
+        if (argc != 4) { throw std::invalid_argument("HudMatcherTests <catalog.db> <index.hkh> <double.rgb>"); }
         Verify(argv[1], argv[2], argv[3], "pt-BR");
         Verify(argv[1], argv[2], argv[3], "en");
         return 0;

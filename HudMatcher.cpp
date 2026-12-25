@@ -1,4 +1,4 @@
-﻿#include "HudMatcher.h"
+#include "HudMatcher.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <algorithm>
@@ -65,12 +65,8 @@ namespace {
         return pattern;
     }
 
-    /** @brief Compare foreground coverage with a symmetric penalty for missing and additional strokes. */
-    double Score(const Strip& strip, const HudPattern& pattern, double x) {
-        const int half = static_cast<int>(std::round(2 * x));
-        if (half < 0) { return 0; }
-        const auto& phase = pattern.Columns[half % 2];
-        const size_t start = half / 2;
+    /** @brief Dice similarity for a run of columns at one horizontal pixel position. */
+    double Compare(const Strip& strip, std::span<const std::uint16_t> phase, size_t start) {
         if (start + phase.size() > strip.size()) { return 0; }
         int matches = 0, total = 0;
         for (size_t i = 0; i < phase.size(); ++i) {
@@ -79,6 +75,62 @@ namespace {
             total += std::popcount(mask) + std::popcount(actual);
         }
         return total ? 2.0 * matches / total : 0;
+    }
+
+    /** @brief Compare foreground coverage with a symmetric penalty for missing and additional strokes. */
+    double Score(const Strip& strip, const HudPattern& pattern, double x) {
+        const int half = static_cast<int>(std::round(2 * x));
+        if (half < 0) { return 0; }
+        const auto& phase = pattern.Columns[half % 2];
+        const size_t start = half / 2;
+        return Compare(strip, phase, start);
+    }
+
+    /** @brief Extract the near-white strokes for one native subtitle row, ignoring the interline gap. */
+    Strip Strokes(std::span<const std::uint32_t> pixels, unsigned minimum) {
+        Strip strip{};
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            const std::uint32_t color = pixels[i];
+            const unsigned r = (color >> 16) & 255, g = (color >> 8) & 255, b = color & 255;
+            const unsigned low = std::min({r,g,b});
+            if (low >= minimum && std::max({r,g,b}) - low < 55) {
+                strip[i % 1280] |= static_cast<std::uint16_t>(1u << (i / 1280));
+            }
+        }
+        return strip;
+    }
+
+    /** @brief Check both independently centered lines of one catalog string. Never compose separate events. */
+    double WrappedScore(const Strip& top, const Strip& bottom, const HudPattern& label,
+                        const HudPattern& body, int x, int estimate) {
+        const int length = static_cast<int>(body.Columns.front().size());
+        double best = 0;
+        // The English space disappears on wrap. Only split across blank columns in both phases.
+        for (int split = std::max(24, estimate - 2); split <= std::min(length - 24, estimate + 7); ++split) {
+            bool gap = true;
+            for (int col = split - 1; col <= split + 1; ++col) {
+                if (body.Columns[0][col] || body.Columns[1][col]) { gap = false; break; }
+            }
+            if (!gap) { continue; }
+            const int remainder = length - split - 1;
+            const int lowerX = (1280 - remainder) / 2;
+            double tail = 0;
+            for (int origin = lowerX - 1; origin <= lowerX + 1; ++origin) {
+                for (const auto& phase : body.Columns) {
+                    tail = std::max(tail, Compare(bottom, std::span(phase).subspan(split + 1), origin));
+                }
+            }
+            if (tail < 0.80) { continue; }
+            for (int shift = -6; shift <= 1; ++shift) {
+                const double start = x + shift * 0.5;
+                const double speaker = Score(top, label, start);
+                if (speaker < 0.78) { continue; }
+                const int half = static_cast<int>(std::round((start + label.Advance) * 2));
+                const double head = Compare(top, std::span(body.Columns[half % 2]).first(split - 1), half / 2);
+                if (head >= 0.80) { best = std::max(best, (speaker + head + tail) / 3); }
+            }
+        }
+        return best;
     }
 
     /** @brief Assign a repeatable presentation color only after the HUD itself identifies the speaker. */
@@ -105,7 +157,7 @@ helen::knight::HudMatcher::HudMatcher(const std::filesystem::path& database,
     for (int i = 0; i < events; ++i) {
         HudPattern pattern = Pattern(input, 770);
         if (!pattern.Key.starts_with(L"dialogue:") || Tracks.at(pattern.Key).size() != 1) {
-            throw std::runtime_error("Missing single-line Knight dialogue");
+            throw std::runtime_error("Missing single-cue Knight dialogue");
         }
         Bodies[static_cast<int>(pattern.Columns.front().size())].push_back(std::move(pattern));
     }
@@ -113,15 +165,20 @@ helen::knight::HudMatcher::HudMatcher(const std::filesystem::path& database,
 }
 
 const helen::CaptionCue* helen::knight::HudMatcher::Observe(std::span<const std::uint32_t> pixels) {
-    if (pixels.size() != 1280 * 16) { throw std::invalid_argument("Wrong HUD strip extent"); }
-    Strip strip{};
-    for (size_t i = 0; i < pixels.size(); ++i) {
-        const auto color = pixels[i];
-        const unsigned r = (color >> 16) & 255, g = (color >> 8) & 255, b = color & 255;
-        const auto low = std::min({r,g,b});
-        if (low >= 154 && std::max({r,g,b}) - low < 55) {
-            strip[i % 1280] |= static_cast<std::uint16_t>(1u << (i / 1280));
-        }
+    constexpr size_t row = 1280 * 16;
+    constexpr size_t separation = 1280 * 21;
+    if (pixels.size() != row + separation) { throw std::invalid_argument("Wrong HUD strip extent"); }
+    const Strip strip = Strokes(pixels.first(row), 154);
+    // Short continuations are sensitive to bright backgrounds between glyphs.
+    // Separate the white letter cores from highlights without relaxing the match threshold.
+    const Strip bottom = Strokes(pixels.subspan(separation, row), 190);
+    // The continuation starts after a margin and ends near the reflected edge.
+    std::array<bool, 771> widths{};
+    for (int left = 380; left <= 630; ++left) {
+        if (!bottom[left] || bottom[left-1] || bottom[left-2] || bottom[left-3] || bottom[left-4]) { continue; }
+        if (std::none_of(bottom.begin()+1274-left, bottom.begin()+1286-left, [](auto col) { return col != 0; })) { continue; }
+        const int width = 1280 - 2 * left;
+        std::fill(widths.begin() + width - 5, widths.begin() + width + 14, true);
     }
     const HudPattern* speaker = nullptr;
     const HudPattern* body = nullptr;
@@ -137,16 +194,23 @@ const helen::CaptionCue* helen::knight::HudMatcher::Observe(std::span<const std:
             if (prefix < 0.73) { continue; }
             const int estimate = static_cast<int>(1280 - 2 * x - label.Advance);
             for (auto bucket = Bodies.lower_bound(estimate - 1);
-                 bucket != Bodies.end() && bucket->first <= estimate + 8; ++bucket) {
+                 bucket != Bodies.end() && bucket->first <= estimate + 530; ++bucket) {
+                const int extra = bucket->first - estimate;
+                const bool wrapped = extra > 8;
+                if (wrapped && (estimate < 24 || !widths[extra])) { continue; }
                 for (const HudPattern& candidate : bucket->second) {
-                    const double start = (1280 - label.Advance - candidate.Advance) / 2;
-                    // Scaleform can snap the entire run to an adjacent half-pixel boundary.
                     double score = 0;
-                    for (const double offset : {-0.5, 0.0, 0.5}) {
-                        const double a = Score(strip, label, start + offset);
-                        if (a < 0.73) { continue; }
-                        const double b = Score(strip, candidate, start + label.Advance + offset);
-                        if (b >= 0.73) { score = std::max(score, (a + b) * 0.5); }
+                    if (wrapped) {
+                        score = WrappedScore(strip, bottom, label, candidate, x, estimate);
+                    } else {
+                        const double start = (1280 - label.Advance - candidate.Advance) / 2;
+                        // Scaleform can snap the entire run to an adjacent half-pixel boundary.
+                        for (const double offset : {-0.5, 0.0, 0.5}) {
+                            const double a = Score(strip, label, start + offset);
+                            if (a < 0.73) { continue; }
+                            const double b = Score(strip, candidate, start + label.Advance + offset);
+                            if (b >= 0.73) { score = std::max(score, (a + b) * 0.5); }
+                        }
                     }
                     if (score == 0) { continue; }
                     if (&candidate == body && &label == speaker) { continue; }

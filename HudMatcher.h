@@ -20,7 +20,7 @@ namespace helen::knight {
     public:
         /** @brief Reject foreign or incomplete catalogs and unrecognized index layouts. */
         HudMatcher(const std::filesystem::path& database, const std::filesystem::path& index, const char* locale);
-        /** @brief Inspect the 1280 by 16 BGRA strip beginning at y=624 in an unscaled 720p game client. */
+        /** @brief Inspect the 1280 by 37 BGRA strip covering two rows beginning at y=624 in an unscaled 720p game client. */
         const CaptionCue* Observe(std::span<const std::uint32_t> pixels);
         /** @brief Require a new pair of confirmed matches after a pause, resize, movie or loss of focus. */
         void Reset() { Pending = nullptr; }
